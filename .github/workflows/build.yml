@@ -23,7 +23,20 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Decode Signing Key (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "${{ github.workspace }}/upkeep.jks"
+            echo "UPKEEP_KEYSTORE_PATH=${{ github.workspace }}/upkeep.jks" >> $GITHUB_ENV
+          fi
+
       - name: Build Debug APK
+        env:
+          UPKEEP_KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          UPKEEP_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          UPKEEP_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug
 
       - name: Upload APK
