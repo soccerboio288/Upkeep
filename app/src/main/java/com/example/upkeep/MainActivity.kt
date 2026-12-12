@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -96,6 +97,11 @@ fun UpkeepRoot() {
     MaterialTheme(colorScheme = if (useDark) DarkColors else LightColors) {
         UpkeepApp(
             appData = appData,
+            onReplaceData = { next ->
+                appData = next
+                MaintenanceStorage.save(context, next)
+                ReminderScheduler.scheduleDailyCheck(context, next.notifyHour, next.notifyMinute)
+            },
             onUpdateData = { transform ->
                 val next = transform(appData)
                 appData = next
@@ -110,9 +116,13 @@ fun UpkeepRoot() {
 @Composable
 fun UpkeepApp(
     appData: AppData,
+    onReplaceData: (AppData) -> Unit,
     onUpdateData: ((AppData) -> AppData) -> Unit
 ) {
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
     var hasNotifPermission by remember {
         mutableStateOf(ReminderScheduler.hasNotificationPermission(context))
     }
@@ -127,6 +137,39 @@ fun UpkeepApp(
             !ReminderScheduler.hasNotificationPermission(context)
         ) {
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(MaintenanceStorage.exportJsonString(appData).toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                scope.launch { snackbarHostState.showSnackbar("Backup exported successfully!") }
+            }.onFailure {
+                scope.launch { snackbarHostState.showSnackbar("Failed to save backup file.") }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val imported = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { MaintenanceStorage.importJsonString(it) }
+
+            if (imported != null) {
+                onReplaceData(imported)
+                scope.launch { snackbarHostState.showSnackbar("Backup restored!") }
+            } else {
+                scope.launch { snackbarHostState.showSnackbar("Could not read that backup file.") }
+            }
         }
     }
 
@@ -145,15 +188,19 @@ fun UpkeepApp(
     var editingTask by remember { mutableStateOf<MaintenanceTask?>(null) }
     var preselectedAssetForNewTask by remember { mutableStateOf<String?>(null) }
     var showAddAssetDialog by remember { mutableStateOf(false) }
+    var pendingNewProfileCatId by remember { mutableStateOf<String?>(null) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var showNotificationSettingsDialog by remember { mutableStateOf(false) }
+    var onCategoryCreatedCallback by remember { mutableStateOf<((Category) -> Unit)?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var addSpecForAssetId by remember { mutableStateOf<String?>(null) }
     var editNotesForAsset by remember { mutableStateOf<AssetProfile?>(null) }
+    var editProfileForAsset by remember { mutableStateOf<AssetProfile?>(null) }
 
     val activeAsset = appData.assets.find { it.id == selectedAssetId }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -199,18 +246,15 @@ fun UpkeepApp(
                             )
                         }
                     } else if (activeAsset == null && currentTab == 1) {
-                        TextButton(onClick = { showAddCategoryDialog = true }) {
+                        TextButton(onClick = {
+                            onCategoryCreatedCallback = null
+                            showAddCategoryDialog = true
+                        }) {
                             Text("+ Category", fontWeight = FontWeight.SemiBold)
                         }
                     }
 
                     if (activeAsset == null) {
-                        // Notification Settings Button
-                        IconButton(onClick = { showNotificationSettingsDialog = true }) {
-                            Text("🔔", fontSize = 17.sp)
-                        }
-
-                        // Theme Toggle Button (Auto -> Dark -> Light)
                         IconButton(onClick = {
                             onUpdateData { data ->
                                 val nextMode = when (data.themeMode) {
@@ -226,7 +270,11 @@ fun UpkeepApp(
                                 "light" -> "☀️"
                                 else -> "◐"
                             }
-                            Text(icon, fontSize = 18.sp)
+                            Text(icon, fontSize = 17.sp)
+                        }
+
+                        IconButton(onClick = { showSettingsDialog = true }) {
+                            Text("⚙️", fontSize = 17.sp)
                         }
                     }
                 }
@@ -277,7 +325,10 @@ fun UpkeepApp(
                 }
             } else {
                 FloatingActionButton(
-                    onClick = { showAddAssetDialog = true },
+                    onClick = {
+                        pendingNewProfileCatId = appData.categories.firstOrNull()?.id
+                        showAddAssetDialog = true
+                    },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
@@ -297,6 +348,7 @@ fun UpkeepApp(
                         asset = activeAsset,
                         category = appData.categories.find { it.id == activeAsset.categoryId },
                         tasks = appData.tasks.filter { it.assetId == activeAsset.id },
+                        onEditProfile = { editProfileForAsset = activeAsset },
                         onEditNotes = { editNotesForAsset = activeAsset },
                         onAddSpec = { addSpecForAssetId = activeAsset.id },
                         onDeleteSpec = { specId ->
@@ -338,7 +390,10 @@ fun UpkeepApp(
                         isCalendarView = isCalendarView,
                         selectedCategoryId = selectedCategoryId,
                         onSelectCategory = { selectedCategoryId = it },
-                        onAddCategory = { showAddCategoryDialog = true },
+                        onAddCategory = {
+                            onCategoryCreatedCallback = null
+                            showAddCategoryDialog = true
+                        },
                         currentMonth = currentMonth,
                         onMonthChange = { currentMonth = it },
                         selectedDate = selectedDate,
@@ -442,18 +497,19 @@ fun UpkeepApp(
     if (showAddAssetDialog) {
         AddProfileDialog(
             categories = appData.categories,
-            onDismiss = { showAddAssetDialog = false },
-            onAdd = { catId, name, notes, specLabel, specValue ->
-                val specs = if (specLabel.isNotBlank() && specValue.isNotBlank()) {
-                    listOf(AssetSpec(label = specLabel.trim(), value = specValue.trim()))
-                } else {
-                    emptyList()
+            selectedCatId = pendingNewProfileCatId ?: appData.categories.firstOrNull()?.id.orEmpty(),
+            onSelectCat = { pendingNewProfileCatId = it },
+            onAddNewCategory = {
+                onCategoryCreatedCallback = { created ->
+                    pendingNewProfileCatId = created.id
                 }
+                showAddCategoryDialog = true
+            },
+            onDismiss = { showAddAssetDialog = false },
+            onAdd = { catId, name ->
                 val newAsset = AssetProfile(
                     categoryId = catId,
-                    name = name,
-                    notes = notes,
-                    specs = specs
+                    name = name
                 )
                 onUpdateData { data -> data.copy(assets = data.assets + newAsset) }
                 showAddAssetDialog = false
@@ -462,20 +518,42 @@ fun UpkeepApp(
         )
     }
 
+    editProfileForAsset?.let { asset ->
+        EditProfileDialog(
+            asset = asset,
+            categories = appData.categories,
+            onDismiss = { editProfileForAsset = null },
+            onSave = { newName, newCategoryId ->
+                onUpdateData { data ->
+                    data.copy(assets = data.assets.map { a ->
+                        if (a.id == asset.id) a.copy(name = newName, categoryId = newCategoryId) else a
+                    })
+                }
+                editProfileForAsset = null
+            }
+        )
+    }
+
     if (showAddCategoryDialog) {
         AddCategoryDialog(
-            onDismiss = { showAddCategoryDialog = false },
+            onDismiss = {
+                showAddCategoryDialog = false
+                onCategoryCreatedCallback = null
+            },
             onAdd = { name, colorHex ->
+                val created = Category(name = name, colorHex = colorHex)
                 onUpdateData { data ->
-                    data.copy(categories = data.categories + Category(name = name, colorHex = colorHex))
+                    data.copy(categories = data.categories + created)
                 }
+                onCategoryCreatedCallback?.invoke(created)
+                onCategoryCreatedCallback = null
                 showAddCategoryDialog = false
             }
         )
     }
 
-    if (showNotificationSettingsDialog) {
-        NotificationSettingsDialog(
+    if (showSettingsDialog) {
+        SettingsDialog(
             hour = appData.notifyHour,
             minute = appData.notifyMinute,
             hasPermission = hasNotifPermission || ReminderScheduler.hasNotificationPermission(context),
@@ -487,9 +565,16 @@ fun UpkeepApp(
             onSaveTime = { h, m ->
                 requestNotifPermissionIfNeeded()
                 onUpdateData { data -> data.copy(notifyHour = h, notifyMinute = m) }
-                showNotificationSettingsDialog = false
+                showSettingsDialog = false
             },
-            onDismiss = { showNotificationSettingsDialog = false }
+            onExportBackup = {
+                exportLauncher.launch("upkeep-backup-${LocalDate.now()}.json")
+            },
+            onImportBackup = {
+                importLauncher.launch(arrayOf("*/*"))
+                showSettingsDialog = false
+            },
+            onDismiss = { showSettingsDialog = false }
         )
     }
 
@@ -532,11 +617,11 @@ fun TogglePill(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(16.dp))
             .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -569,7 +654,6 @@ fun ScheduleScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 88.dp)
     ) {
-        // Category Filter Bar + "+" New Category button
         item {
             Row(
                 modifier = Modifier
@@ -605,9 +689,9 @@ fun ScheduleScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "+ Category",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "+",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -920,7 +1004,7 @@ fun TaskCard(
         days < 0 -> "Overdue by ${-days}d"
         days == 0 -> "Due today"
         days == 1 -> "Due tomorrow"
-        else -> "Due in ${days}d (${DateHelper.formatDisplay(task.nextDueIso)})"
+        else -> "Due in daysd({DateHelper.formatDisplay(task.nextDueIso)})"
     }
     val statusColor = when {
         days < 0 -> Color(0xFFEF4444)
@@ -1108,12 +1192,13 @@ fun ProfilesScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = if (taskCount == 0) "Reference only (no reminders)"
-                                    else "$taskCount reminder${if (taskCount == 1) "" else "s"}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (taskCount > 0) {
+                                    Text(
+                                        text = "taskCountreminder{if (taskCount == 1) "" else "s"}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1129,6 +1214,7 @@ fun AssetDetailScreen(
     asset: AssetProfile,
     category: Category?,
     tasks: List<MaintenanceTask>,
+    onEditProfile: () -> Unit,
     onEditNotes: () -> Unit,
     onAddSpec: () -> Unit,
     onDeleteSpec: (String) -> Unit,
@@ -1152,7 +1238,13 @@ fun AssetDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onEditProfile)
+                                .padding(vertical = 4.dp, horizontal = 2.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(10.dp)
@@ -1164,6 +1256,13 @@ fun AssetDetailScreen(
                                 text = category?.name ?: "General",
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Edit",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                         TextButton(onClick = onAddSpec) {
@@ -1252,7 +1351,7 @@ fun AssetDetailScreen(
         if (tasks.isEmpty()) {
             item {
                 Text(
-                    "No reminders attached — this is saved as a reference profile. (Tap + Reminder anytime if you want to add one.)",
+                    "No reminders",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1316,7 +1415,7 @@ fun AssetDetailScreen(
                         task.history.take(5).forEach { log ->
                             val noteSuffix = if (log.note.isNotBlank()) " — ${log.note}" else ""
                             Text(
-                                text = "• ${DateHelper.formatDisplay(log.dateIso)}$noteSuffix",
+                                text = "• DateHelper.formatDisplay(log.dateIso)noteSuffix",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(top = 2.dp)
@@ -1463,7 +1562,6 @@ fun TaskEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Calendar Date Picker Button for First Due / Next Due
                     Column {
                         Text(
                             text = if (existingTask == null) "First Due Date:" else "Next Due Date:",
@@ -1604,23 +1702,87 @@ fun TaskEditorDialog(
 @Composable
 fun AddProfileDialog(
     categories: List<Category>,
+    selectedCatId: String,
+    onSelectCat: (String) -> Unit,
+    onAddNewCategory: () -> Unit,
     onDismiss: () -> Unit,
-    onAdd: (categoryId: String, name: String, notes: String, specLabel: String, specValue: String) -> Unit
+    onAdd: (categoryId: String, name: String) -> Unit
 ) {
-    var selectedCatId by remember { mutableStateOf(categories.firstOrNull()?.id.orEmpty()) }
     var name by remember { mutableStateOf("") }
-    var specLabel by remember { mutableStateOf("") }
-    var specValue by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New Profile") },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Category:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    categories.forEach { cat ->
+                        CategoryFilterChip(
+                            name = cat.name,
+                            color = Color(cat.colorHex),
+                            selected = selectedCatId == cat.id,
+                            onClick = { onSelectCat(cat.id) }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onAddNewCategory)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Profile Name (e.g. Shoes, 2020 Car)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank() && selectedCatId.isNotBlank(),
+                onClick = { onAdd(selectedCatId, name.trim()) }
+            ) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun EditProfileDialog(
+    asset: AssetProfile,
+    categories: List<Category>,
+    onDismiss: () -> Unit,
+    onSave: (name: String, categoryId: String) -> Unit
+) {
+    var name by remember { mutableStateOf(asset.name) }
+    var selectedCatId by remember { mutableStateOf(asset.categoryId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Profile") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Category:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1635,35 +1797,11 @@ fun AddProfileDialog(
                         )
                     }
                 }
-
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Profile Name (e.g. Shoes, 2020 Car)") },
+                    label = { Text("Profile Name") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Optional First Spec (no date required):", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = specLabel,
-                        onValueChange = { specLabel = it },
-                        label = { Text("Label (Size)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = specValue,
-                        onValueChange = { specValue = it },
-                        label = { Text("Value (10.5)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes (optional)") },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1671,8 +1809,8 @@ fun AddProfileDialog(
         confirmButton = {
             Button(
                 enabled = name.isNotBlank() && selectedCatId.isNotBlank(),
-                onClick = { onAdd(selectedCatId, name.trim(), notes.trim(), specLabel, specValue) }
-            ) { Text("Create") }
+                onClick = { onSave(name.trim(), selectedCatId) }
+            ) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -1732,13 +1870,15 @@ fun AddCategoryDialog(
 }
 
 @Composable
-fun NotificationSettingsDialog(
+fun SettingsDialog(
     hour: Int,
     minute: Int,
     hasPermission: Boolean,
     onRequestPermission: () -> Unit,
     onSendTest: () -> Unit,
     onSaveTime: (Int, Int) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedHour by remember { mutableIntStateOf(hour) }
@@ -1746,13 +1886,17 @@ fun NotificationSettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Notification Settings") },
+        title = { Text("Settings & Backup") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Notifications", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 if (!hasPermission) {
                     Text(
-                        "Notification permission is currently off. Tap below to allow alerts on your phone.",
-                        fontSize = 13.sp,
+                        "Notification permission is currently off.",
+                        fontSize = 12.sp,
                         color = Color(0xFFEF4444)
                     )
                     Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
@@ -1761,12 +1905,12 @@ fun NotificationSettingsDialog(
                 } else {
                     Text(
                         "Notifications are enabled on this phone.",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         color = Color(0xFF16A34A)
                     )
                 }
 
-                Text("Daily alert check time:", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Daily alert check time:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 val presets = listOf(
                     (8 to 0) to "8:00 AM",
                     (9 to 0) to "9:00 AM",
@@ -1794,13 +1938,28 @@ fun NotificationSettingsDialog(
                 OutlinedButton(onClick = onSendTest, modifier = Modifier.fillMaxWidth()) {
                     Text("Send Test Notification Now")
                 }
+
+                HorizontalDivider()
+
+                Text("Backup & Restore", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Save all profiles, specs, notes, and reminders to a file on your phone.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = onExportBackup, modifier = Modifier.fillMaxWidth()) {
+                    Text("Export Backup (.json)")
+                }
+                OutlinedButton(onClick = onImportBackup, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import Backup (.json)")
+                }
             }
         },
         confirmButton = {
             Button(onClick = { onSaveTime(selectedHour, selectedMinute) }) { Text("Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }
