@@ -1,13 +1,18 @@
 package com.example.upkeep
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,46 +30,107 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF1D4ED8),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF0F766E),
+    background = Color(0xFFF8FAFC),
+    onBackground = Color(0xFF0F172A),
+    surface = Color.White,
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF60A5FA),
+    onPrimary = Color(0xFF0F172A),
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = Color(0xFF2DD4BF),
+    background = Color(0xFF0F172A),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF1E293B),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF334155),
+    onSurfaceVariant = Color(0xFFCBD5E1),
+    outline = Color(0xFF475569)
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialData = MaintenanceStorage.load(this)
+        ReminderScheduler.scheduleDailyCheck(this, initialData.notifyHour, initialData.notifyMinute)
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Color(0xFF1D4ED8),
-                    secondary = Color(0xFF0F766E),
-                    background = Color(0xFFF8FAFC),
-                    surface = Color.White,
-                    surfaceVariant = Color(0xFFF1F5F9)
-                )
-            ) {
-                UpkeepApp()
-            }
+            UpkeepRoot()
         }
+    }
+}
+
+@Composable
+fun UpkeepRoot() {
+    val context = LocalContext.current
+    var appData by remember { mutableStateOf(MaintenanceStorage.load(context)) }
+
+    val useDark = when (appData.themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
+
+    MaterialTheme(colorScheme = if (useDark) DarkColors else LightColors) {
+        UpkeepApp(
+            appData = appData,
+            onUpdateData = { transform ->
+                val next = transform(appData)
+                appData = next
+                MaintenanceStorage.save(context, next)
+                ReminderScheduler.scheduleDailyCheck(context, next.notifyHour, next.notifyMinute)
+            }
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UpkeepApp() {
+fun UpkeepApp(
+    appData: AppData,
+    onUpdateData: ((AppData) -> AppData) -> Unit
+) {
     val context = LocalContext.current
-    var appData by remember { mutableStateOf(MaintenanceStorage.load(context)) }
-
-    fun updateData(transform: (AppData) -> AppData) {
-        val next = transform(appData)
-        appData = next
-        MaintenanceStorage.save(context, next)
+    var hasNotifPermission by remember {
+        mutableStateOf(ReminderScheduler.hasNotificationPermission(context))
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
     }
 
-    var currentTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Things
+    fun requestNotifPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !ReminderScheduler.hasNotificationPermission(context)
+        ) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    var currentTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Profiles
     var selectedAssetId by remember { mutableStateOf<String?>(null) }
 
     // Schedule states
@@ -74,10 +141,12 @@ fun UpkeepApp() {
 
     // Dialog states
     var taskToComplete by remember { mutableStateOf<MaintenanceTask?>(null) }
-    var showAddTaskDialog by remember { mutableStateOf(false) }
+    var showTaskDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<MaintenanceTask?>(null) }
     var preselectedAssetForNewTask by remember { mutableStateOf<String?>(null) }
     var showAddAssetDialog by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showNotificationSettingsDialog by remember { mutableStateOf(false) }
     var addSpecForAssetId by remember { mutableStateOf<String?>(null) }
     var editNotesForAsset by remember { mutableStateOf<AssetProfile?>(null) }
 
@@ -88,7 +157,8 @@ fun UpkeepApp() {
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 navigationIcon = {
                     if (activeAsset != null) {
@@ -102,7 +172,7 @@ fun UpkeepApp() {
                         text = when {
                             activeAsset != null -> activeAsset.name
                             currentTab == 0 -> "Schedule"
-                            else -> "Things & Profiles"
+                            else -> "Profiles"
                         },
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -111,12 +181,10 @@ fun UpkeepApp() {
                 },
                 actions = {
                     if (activeAsset == null && currentTab == 0) {
-                        // Calendar / List Toggle Button
                         Row(
                             modifier = Modifier
-                                .padding(end = 12.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xFFE2E8F0))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(3.dp)
                         ) {
                             TogglePill(
@@ -135,12 +203,38 @@ fun UpkeepApp() {
                             Text("+ Category", fontWeight = FontWeight.SemiBold)
                         }
                     }
+
+                    if (activeAsset == null) {
+                        // Notification Settings Button
+                        IconButton(onClick = { showNotificationSettingsDialog = true }) {
+                            Text("🔔", fontSize = 17.sp)
+                        }
+
+                        // Theme Toggle Button (Auto -> Dark -> Light)
+                        IconButton(onClick = {
+                            onUpdateData { data ->
+                                val nextMode = when (data.themeMode) {
+                                    "system" -> "dark"
+                                    "dark" -> "light"
+                                    else -> "system"
+                                }
+                                data.copy(themeMode = nextMode)
+                            }
+                        }) {
+                            val icon = when (appData.themeMode) {
+                                "dark" -> "🌙"
+                                "light" -> "☀️"
+                                else -> "◐"
+                            }
+                            Text(icon, fontSize = 18.sp)
+                        }
+                    }
                 }
             )
         },
         bottomBar = {
             if (activeAsset == null) {
-                NavigationBar(containerColor = Color.White) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     NavigationBarItem(
                         selected = currentTab == 0,
                         onClick = { currentTab = 0 },
@@ -151,7 +245,7 @@ fun UpkeepApp() {
                         selected = currentTab == 1,
                         onClick = { currentTab = 1 },
                         icon = { Text("🔧", fontSize = 18.sp) },
-                        label = { Text("Things") }
+                        label = { Text("Profiles") }
                     )
                 }
             }
@@ -160,22 +254,24 @@ fun UpkeepApp() {
             if (activeAsset != null) {
                 FloatingActionButton(
                     onClick = {
+                        editingTask = null
                         preselectedAssetForNewTask = activeAsset.id
-                        showAddTaskDialog = true
+                        showTaskDialog = true
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
-                    Text("+ Task", modifier = Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.Bold)
+                    Text("+ Reminder", modifier = Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.Bold)
                 }
             } else if (currentTab == 0) {
                 FloatingActionButton(
                     onClick = {
+                        editingTask = null
                         preselectedAssetForNewTask = appData.assets.firstOrNull()?.id
-                        showAddTaskDialog = true
+                        showTaskDialog = true
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
                     Text("+", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
@@ -183,9 +279,9 @@ fun UpkeepApp() {
                 FloatingActionButton(
                     onClick = { showAddAssetDialog = true },
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
-                    Text("+ Thing", modifier = Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.Bold)
+                    Text("+ Profile", modifier = Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -204,7 +300,7 @@ fun UpkeepApp() {
                         onEditNotes = { editNotesForAsset = activeAsset },
                         onAddSpec = { addSpecForAssetId = activeAsset.id },
                         onDeleteSpec = { specId ->
-                            updateData { data ->
+                            onUpdateData { data ->
                                 data.copy(assets = data.assets.map { a ->
                                     if (a.id == activeAsset.id) {
                                         a.copy(specs = a.specs.filterNot { it.id == specId })
@@ -213,15 +309,20 @@ fun UpkeepApp() {
                             }
                         },
                         onCompleteTask = { task -> taskToComplete = task },
+                        onEditTask = { task ->
+                            editingTask = task
+                            preselectedAssetForNewTask = task.assetId
+                            showTaskDialog = true
+                        },
                         onDeleteTask = { taskId ->
-                            updateData { data ->
+                            onUpdateData { data ->
                                 data.copy(tasks = data.tasks.filterNot { it.id == taskId })
                             }
                         },
                         onDeleteAsset = {
                             val idToDelete = activeAsset.id
                             selectedAssetId = null
-                            updateData { data ->
+                            onUpdateData { data ->
                                 data.copy(
                                     assets = data.assets.filterNot { it.id == idToDelete },
                                     tasks = data.tasks.filterNot { it.assetId == idToDelete }
@@ -237,6 +338,7 @@ fun UpkeepApp() {
                         isCalendarView = isCalendarView,
                         selectedCategoryId = selectedCategoryId,
                         onSelectCategory = { selectedCategoryId = it },
+                        onAddCategory = { showAddCategoryDialog = true },
                         currentMonth = currentMonth,
                         onMonthChange = { currentMonth = it },
                         selectedDate = selectedDate,
@@ -247,7 +349,7 @@ fun UpkeepApp() {
                 }
 
                 else -> {
-                    ThingsScreen(
+                    ProfilesScreen(
                         data = appData,
                         onSelectAsset = { selectedAssetId = it }
                     )
@@ -270,12 +372,13 @@ fun UpkeepApp() {
                     LocalDate.parse(task.nextDueIso).plusDays(task.intervalDays.toLong())
                 }
                 val newLog = CompletionLog(dateIso = today.toString(), note = note.trim())
-                updateData { data ->
+                onUpdateData { data ->
                     data.copy(tasks = data.tasks.map { t ->
                         if (t.id == task.id) {
                             t.copy(
                                 lastCompletedIso = today.toString(),
                                 nextDueIso = nextDue.toString(),
+                                lastNotifiedIso = null,
                                 history = listOf(newLog) + t.history
                             )
                         } else t
@@ -286,38 +389,73 @@ fun UpkeepApp() {
         )
     }
 
-    if (showAddTaskDialog) {
-        AddTaskDialog(
+    if (showTaskDialog) {
+        TaskEditorDialog(
             assets = appData.assets,
             initialAssetId = preselectedAssetForNewTask,
-            onDismiss = { showAddTaskDialog = false },
-            onAdd = { assetId, title, intervalDays, repeatFromCompletion, firstDueDays ->
-                val due = LocalDate.now().plusDays(firstDueDays.toLong())
-                val newTask = MaintenanceTask(
-                    assetId = assetId,
-                    title = title,
-                    intervalDays = intervalDays,
-                    repeatFromCompletion = repeatFromCompletion,
-                    lastCompletedIso = null,
-                    nextDueIso = due.toString()
-                )
-                updateData { data -> data.copy(tasks = data.tasks + newTask) }
-                showAddTaskDialog = false
+            existingTask = editingTask,
+            onDismiss = {
+                showTaskDialog = false
+                editingTask = null
+            },
+            onSave = { assetId, title, intervalDays, repeatFromCompletion, dueDateIso, notifyEnabled, notifyDaysBefore ->
+                if (notifyEnabled) {
+                    requestNotifPermissionIfNeeded()
+                }
+                val currentEditing = editingTask
+                if (currentEditing == null) {
+                    val newTask = MaintenanceTask(
+                        assetId = assetId,
+                        title = title,
+                        intervalDays = intervalDays,
+                        repeatFromCompletion = repeatFromCompletion,
+                        lastCompletedIso = null,
+                        nextDueIso = dueDateIso,
+                        notifyEnabled = notifyEnabled,
+                        notifyDaysBefore = notifyDaysBefore
+                    )
+                    onUpdateData { data -> data.copy(tasks = data.tasks + newTask) }
+                } else {
+                    onUpdateData { data ->
+                        data.copy(tasks = data.tasks.map { t ->
+                            if (t.id == currentEditing.id) {
+                                t.copy(
+                                    assetId = assetId,
+                                    title = title,
+                                    intervalDays = intervalDays,
+                                    repeatFromCompletion = repeatFromCompletion,
+                                    nextDueIso = dueDateIso,
+                                    notifyEnabled = notifyEnabled,
+                                    notifyDaysBefore = notifyDaysBefore,
+                                    lastNotifiedIso = null
+                                )
+                            } else t
+                        })
+                    }
+                }
+                showTaskDialog = false
+                editingTask = null
             }
         )
     }
 
     if (showAddAssetDialog) {
-        AddAssetDialog(
+        AddProfileDialog(
             categories = appData.categories,
             onDismiss = { showAddAssetDialog = false },
-            onAdd = { catId, name, notes ->
+            onAdd = { catId, name, notes, specLabel, specValue ->
+                val specs = if (specLabel.isNotBlank() && specValue.isNotBlank()) {
+                    listOf(AssetSpec(label = specLabel.trim(), value = specValue.trim()))
+                } else {
+                    emptyList()
+                }
                 val newAsset = AssetProfile(
                     categoryId = catId,
                     name = name,
-                    notes = notes
+                    notes = notes,
+                    specs = specs
                 )
-                updateData { data -> data.copy(assets = data.assets + newAsset) }
+                onUpdateData { data -> data.copy(assets = data.assets + newAsset) }
                 showAddAssetDialog = false
                 selectedAssetId = newAsset.id
             }
@@ -328,7 +466,7 @@ fun UpkeepApp() {
         AddCategoryDialog(
             onDismiss = { showAddCategoryDialog = false },
             onAdd = { name, colorHex ->
-                updateData { data ->
+                onUpdateData { data ->
                     data.copy(categories = data.categories + Category(name = name, colorHex = colorHex))
                 }
                 showAddCategoryDialog = false
@@ -336,11 +474,30 @@ fun UpkeepApp() {
         )
     }
 
+    if (showNotificationSettingsDialog) {
+        NotificationSettingsDialog(
+            hour = appData.notifyHour,
+            minute = appData.notifyMinute,
+            hasPermission = hasNotifPermission || ReminderScheduler.hasNotificationPermission(context),
+            onRequestPermission = { requestNotifPermissionIfNeeded() },
+            onSendTest = {
+                requestNotifPermissionIfNeeded()
+                ReminderScheduler.sendTestNotification(context)
+            },
+            onSaveTime = { h, m ->
+                requestNotifPermissionIfNeeded()
+                onUpdateData { data -> data.copy(notifyHour = h, notifyMinute = m) }
+                showNotificationSettingsDialog = false
+            },
+            onDismiss = { showNotificationSettingsDialog = false }
+        )
+    }
+
     addSpecForAssetId?.let { assetId ->
         AddSpecDialog(
             onDismiss = { addSpecForAssetId = null },
             onAdd = { label, value ->
-                updateData { data ->
+                onUpdateData { data ->
                     data.copy(assets = data.assets.map { a ->
                         if (a.id == assetId) {
                             a.copy(specs = a.specs + AssetSpec(label = label, value = value))
@@ -357,7 +514,7 @@ fun UpkeepApp() {
             initialNotes = asset.notes,
             onDismiss = { editNotesForAsset = null },
             onSave = { updatedNotes ->
-                updateData { data ->
+                onUpdateData { data ->
                     data.copy(assets = data.assets.map { a ->
                         if (a.id == asset.id) a.copy(notes = updatedNotes) else a
                     })
@@ -373,7 +530,7 @@ fun TogglePill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Color.White else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
@@ -381,7 +538,7 @@ fun TogglePill(label: String, selected: Boolean, onClick: () -> Unit) {
             text = label,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color(0xFF0F172A) else Color(0xFF475569)
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -392,6 +549,7 @@ fun ScheduleScreen(
     isCalendarView: Boolean,
     selectedCategoryId: String?,
     onSelectCategory: (String?) -> Unit,
+    onAddCategory: () -> Unit,
     currentMonth: YearMonth,
     onMonthChange: (YearMonth) -> Unit,
     selectedDate: LocalDate,
@@ -411,14 +569,15 @@ fun ScheduleScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 88.dp)
     ) {
-        // Category Filter Bar
+        // Category Filter Bar + "+" New Category button
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 CategoryFilterChip(
                     name = "All",
@@ -436,11 +595,26 @@ fun ScheduleScreen(
                         }
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                        .clickable(onClick = onAddCategory)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "+ Category",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
         if (isCalendarView) {
-            // Calendar Grid
             item {
                 CalendarMonthCard(
                     month = currentMonth,
@@ -453,7 +627,6 @@ fun ScheduleScreen(
                 )
             }
 
-            // Tasks for selected date
             val selectedIso = selectedDate.toString()
             val dayTasks = filteredTasks.filter { it.nextDueIso == selectedIso }
 
@@ -462,6 +635,7 @@ fun ScheduleScreen(
                     text = "Due on ${DateHelper.formatDisplay(selectedIso)}",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
@@ -470,7 +644,7 @@ fun ScheduleScreen(
                 item {
                     Text(
                         text = "Nothing due on this day.",
-                        color = Color(0xFF64748B),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
@@ -488,7 +662,6 @@ fun ScheduleScreen(
                 }
             }
         } else {
-            // List View grouped by urgency
             val sorted = filteredTasks.sortedBy { it.nextDueIso }
             val overdue = sorted.filter { DateHelper.daysUntil(it.nextDueIso) < 0 }
             val dueSoon = sorted.filter { DateHelper.daysUntil(it.nextDueIso) in 0..14 }
@@ -498,14 +671,14 @@ fun ScheduleScreen(
                 item {
                     Text(
                         text = "No reminders yet. Tap + to add one!",
-                        color = Color(0xFF64748B),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(24.dp)
                     )
                 }
             }
 
             if (overdue.isNotEmpty()) {
-                item { SectionHeader("Overdue", Color(0xFFDC2626)) }
+                item { SectionHeader("Overdue", Color(0xFFEF4444)) }
                 items(overdue, key = { "od_${it.id}" }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
@@ -519,7 +692,7 @@ fun ScheduleScreen(
             }
 
             if (dueSoon.isNotEmpty()) {
-                item { SectionHeader("Due in Next 14 Days", Color(0xFFD97706)) }
+                item { SectionHeader("Due in Next 14 Days", Color(0xFFF59E0B)) }
                 items(dueSoon, key = { "soon_${it.id}" }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
@@ -533,7 +706,7 @@ fun ScheduleScreen(
             }
 
             if (upcoming.isNotEmpty()) {
-                item { SectionHeader("Upcoming Later", Color(0xFF334155)) }
+                item { SectionHeader("Upcoming Later", MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(upcoming, key = { "up_${it.id}" }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
@@ -555,8 +728,12 @@ fun CategoryFilterChip(name: String, color: Color, selected: Boolean, onClick: (
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) color else Color.White)
-            .border(1.dp, if (selected) color else Color(0xFFCBD5E1), RoundedCornerShape(20.dp))
+            .background(if (selected) color else MaterialTheme.colorScheme.surface)
+            .border(
+                1.dp,
+                if (selected) color else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(20.dp)
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
@@ -573,7 +750,7 @@ fun CategoryFilterChip(name: String, color: Color, selected: Boolean, onClick: (
             text = name,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else Color(0xFF1E293B)
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
         )
     }
 }
@@ -596,11 +773,10 @@ fun CalendarMonthCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            // Month Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -613,7 +789,8 @@ fun CalendarMonthCard(
                     Text(
                         text = month.format(monthFormatter),
                         fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
+                        fontSize = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (month != YearMonth.now()) {
                         Text(
@@ -632,23 +809,21 @@ fun CalendarMonthCard(
                 }
             }
 
-            // Weekday Labels
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat").forEach { day ->
                     Text(
                         text = day,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF64748B),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        textAlign = TextAlign.Center
                     )
                 }
             }
 
-            // Days Grid
             val firstDay = month.atDay(1)
-            val startOffset = firstDay.dayOfWeek.value % 7 // Sunday = 0
+            val startOffset = firstDay.dayOfWeek.value % 7
             val totalDays = month.lengthOfMonth()
             val cells = mutableListOf<LocalDate?>()
             repeat(startOffset) { cells.add(null) }
@@ -671,7 +846,7 @@ fun CalendarMonthCard(
                                 .background(
                                     when {
                                         date == selectedDate -> MaterialTheme.colorScheme.primary
-                                        date == today -> Color(0xFFE0E7FF)
+                                        date == today -> MaterialTheme.colorScheme.primaryContainer
                                         else -> Color.Transparent
                                     }
                                 )
@@ -691,7 +866,11 @@ fun CalendarMonthCard(
                                         text = date.dayOfMonth.toString(),
                                         fontSize = 14.sp,
                                         fontWeight = if (date == selectedDate || date == today) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (date == selectedDate) Color.White else Color(0xFF0F172A)
+                                        color = when {
+                                            date == selectedDate -> MaterialTheme.colorScheme.onPrimary
+                                            date == today -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -701,7 +880,8 @@ fun CalendarMonthCard(
                                                     .size(5.dp)
                                                     .clip(CircleShape)
                                                     .background(
-                                                        if (date == selectedDate) Color.White else Color(hex)
+                                                        if (date == selectedDate) MaterialTheme.colorScheme.onPrimary
+                                                        else Color(hex)
                                                     )
                                             )
                                         }
@@ -743,34 +923,50 @@ fun TaskCard(
         else -> "Due in ${days}d (${DateHelper.formatDisplay(task.nextDueIso)})"
     }
     val statusColor = when {
-        days < 0 -> Color(0xFFDC2626)
-        days <= 7 -> Color(0xFFD97706)
-        else -> Color(0xFF475569)
+        days < 0 -> Color(0xFFEF4444)
+        days <= 7 -> Color(0xFFF59E0B)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val catColor = category?.let { Color(it.colorHex) } ?: Color(0xFF64748B)
+    val catColor = category?.let { Color(it.colorHex) } ?: MaterialTheme.colorScheme.onSurfaceVariant
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 5.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clickable(onClick = onOpenProfile),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(catColor)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "${asset?.name ?: "Item"} • ${category?.name ?: "General"}",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B),
-                    fontWeight = FontWeight.Medium
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(catColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${asset?.name ?: "Profile"} • ${category?.name ?: "General"}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (task.notifyEnabled) {
+                    Text(
+                        text = if (task.notifyDaysBefore == 0) "🔔 Day of" else "🔔 ${task.notifyDaysBefore}d before",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -779,10 +975,9 @@ fun TaskCard(
                 text = task.title,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
+                color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Quick Specs Preview (e.g. Oil Type / Filter Size)
             if (asset != null && asset.specs.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -793,13 +988,13 @@ fun TaskCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFFF1F5F9))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = "${spec.label}: ${spec.value}",
                                 fontSize = 11.sp,
-                                color = Color(0xFF334155),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -821,33 +1016,24 @@ fun TaskCard(
                 else
                     "Last done: Never logged",
                 fontSize = 12.sp,
-                color = Color(0xFF64748B)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onComplete,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
-                ) {
-                    Text("✓ Mark Done", fontSize = 13.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenProfile,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
-                ) {
-                    Text("Profile ›", fontSize = 13.sp)
-                }
+            Button(
+                onClick = onComplete,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.height(36.dp)
+            ) {
+                Text("✓ Mark Done", fontSize = 13.sp)
             }
         }
     }
 }
 
 @Composable
-fun ThingsScreen(
+fun ProfilesScreen(
     data: AppData,
     onSelectAsset: (String) -> Unit
 ) {
@@ -858,8 +1044,8 @@ fun ThingsScreen(
         if (data.assets.isEmpty()) {
             item {
                 Text(
-                    text = "No Things yet. Tap + Thing to add a car, furnace, appliance, etc.",
-                    color = Color(0xFF64748B),
+                    text = "No Profiles yet. Tap + Profile to add a car, furnace, or reference info like shoe sizes.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp)
                 )
             }
@@ -884,7 +1070,7 @@ fun ThingsScreen(
                             text = cat.name,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1E293B)
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 }
@@ -896,7 +1082,7 @@ fun ThingsScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 5.dp)
                             .clickable { onSelectAsset(asset.id) },
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Row(
@@ -910,24 +1096,26 @@ fun ThingsScreen(
                                 Text(
                                     text = asset.name,
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (asset.specs.isNotEmpty()) {
                                     Text(
                                         text = asset.specs.joinToString(" • ") { "${it.label}: ${it.value}" },
                                         fontSize = 12.sp,
-                                        color = Color(0xFF475569),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
-                                    text = "$taskCount reminder${if (taskCount == 1) "" else "s"}",
+                                    text = if (taskCount == 0) "Reference only (no reminders)"
+                                    else "$taskCount reminder${if (taskCount == 1) "" else "s"}",
                                     fontSize = 12.sp,
-                                    color = Color(0xFF64748B)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text("›", fontSize = 22.sp, color = Color(0xFF94A3B8))
+                            Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -945,6 +1133,7 @@ fun AssetDetailScreen(
     onAddSpec: () -> Unit,
     onDeleteSpec: (String) -> Unit,
     onCompleteTask: (MaintenanceTask) -> Unit,
+    onEditTask: (MaintenanceTask) -> Unit,
     onDeleteTask: (String) -> Unit,
     onDeleteAsset: () -> Unit
 ) {
@@ -955,9 +1144,8 @@ fun AssetDetailScreen(
         contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 90.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Category Pill + Specs Card
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -975,7 +1163,7 @@ fun AssetDetailScreen(
                             Text(
                                 text = category?.name ?: "General",
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF475569)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         TextButton(onClick = onAddSpec) {
@@ -983,14 +1171,19 @@ fun AssetDetailScreen(
                         }
                     }
 
-                    Text("Specs & Info", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "Specs & Info",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
 
                     if (asset.specs.isEmpty()) {
                         Text(
-                            text = "No specs yet (e.g., Oil Type, Filter Size, Model #).",
+                            text = "No specs yet (e.g., Oil Type, Shoe Size, Filter Size).",
                             fontSize = 13.sp,
-                            color = Color(0xFF64748B)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         asset.specs.forEach { spec ->
@@ -1002,14 +1195,23 @@ fun AssetDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(spec.label, fontSize = 12.sp, color = Color(0xFF64748B))
-                                    Text(spec.value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        spec.label,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        spec.value,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                                 TextButton(onClick = { onDeleteSpec(spec.id) }) {
-                                    Text("Remove", fontSize = 12.sp, color = Color(0xFFDC2626))
+                                    Text("Remove", fontSize = 12.sp, color = Color(0xFFEF4444))
                                 }
                             }
-                            HorizontalDivider(color = Color(0xFFF1F5F9))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                         }
                     }
 
@@ -1019,7 +1221,12 @@ fun AssetDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Notes", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            "Notes",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                         TextButton(onClick = onEditNotes) {
                             Text("Edit Notes")
                         }
@@ -1027,40 +1234,67 @@ fun AssetDetailScreen(
                     Text(
                         text = asset.notes.ifBlank { "Tap 'Edit Notes' to add details..." },
                         fontSize = 14.sp,
-                        color = if (asset.notes.isBlank()) Color(0xFF94A3B8) else Color(0xFF334155)
+                        color = if (asset.notes.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
         }
 
-        // Tasks Section
         item {
-            Text("Reminders & History", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(
+                "Reminders & History",
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
         }
 
         if (tasks.isEmpty()) {
             item {
-                Text("No reminders for this item yet. Tap + Task below.", color = Color(0xFF64748B))
+                Text(
+                    "No reminders attached — this is saved as a reference profile. (Tap + Reminder anytime if you want to add one.)",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
         items(tasks, key = { it.id }) { task ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(task.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            task.title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { onEditTask(task) }) {
+                            Text("Edit", fontSize = 12.sp)
+                        }
                         TextButton(onClick = { onDeleteTask(task.id) }) {
-                            Text("Delete", color = Color(0xFFDC2626), fontSize = 12.sp)
+                            Text("Delete", color = Color(0xFFEF4444), fontSize = 12.sp)
                         }
                     }
                     Text(
                         text = "Every ${task.intervalDays} days • Next due: ${DateHelper.formatDisplay(task.nextDueIso)}",
                         fontSize = 13.sp,
-                        color = Color(0xFF475569)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (task.notifyEnabled) {
+                            if (task.notifyDaysBefore == 0) "🔔 Alert on due date"
+                            else "🔔 Alert ${task.notifyDaysBefore} days before"
+                        } else {
+                            "🔕 Notifications off"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
@@ -1073,13 +1307,18 @@ fun AssetDetailScreen(
 
                     if (task.history.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Past Completions:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
+                        Text(
+                            "Past Completions:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         task.history.take(5).forEach { log ->
                             val noteSuffix = if (log.note.isNotBlank()) " — ${log.note}" else ""
                             Text(
                                 text = "• ${DateHelper.formatDisplay(log.dateIso)}$noteSuffix",
                                 fontSize = 12.sp,
-                                color = Color(0xFF334155),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
                         }
@@ -1093,9 +1332,9 @@ fun AssetDetailScreen(
             OutlinedButton(
                 onClick = { confirmDeleteAsset = true },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626))
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444))
             ) {
-                Text("Delete This Thing & Its Reminders")
+                Text("Delete This Profile & Reminders")
             }
         }
     }
@@ -1109,7 +1348,7 @@ fun AssetDetailScreen(
                 TextButton(onClick = {
                     confirmDeleteAsset = false
                     onDeleteAsset()
-                }) { Text("Delete", color = Color(0xFFDC2626)) }
+                }) { Text("Delete", color = Color(0xFFEF4444)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteAsset = false }) { Text("Cancel") }
@@ -1137,7 +1376,7 @@ fun CompleteTaskDialog(
                 Text(
                     "Next due date will be ${DateHelper.formatDisplay(nextDate)}.",
                     fontSize = 13.sp,
-                    color = Color(0xFF475569)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1157,28 +1396,51 @@ fun CompleteTaskDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddTaskDialog(
+fun TaskEditorDialog(
     assets: List<AssetProfile>,
     initialAssetId: String?,
+    existingTask: MaintenanceTask?,
     onDismiss: () -> Unit,
-    onAdd: (assetId: String, title: String, intervalDays: Int, repeatFromCompletion: Boolean, firstDueDays: Int) -> Unit
+    onSave: (
+        assetId: String,
+        title: String,
+        intervalDays: Int,
+        repeatFromCompletion: Boolean,
+        dueDateIso: String,
+        notifyEnabled: Boolean,
+        notifyDaysBefore: Int
+    ) -> Unit
 ) {
-    var selectedAssetId by remember { mutableStateOf(initialAssetId ?: assets.firstOrNull()?.id.orEmpty()) }
-    var title by remember { mutableStateOf("") }
-    var intervalText by remember { mutableStateOf("90") }
-    var dueInText by remember { mutableStateOf("90") }
-    var repeatFromCompletion by remember { mutableStateOf(true) }
+    var selectedAssetId by remember {
+        mutableStateOf(existingTask?.assetId ?: initialAssetId ?: assets.firstOrNull()?.id.orEmpty())
+    }
+    var title by remember { mutableStateOf(existingTask?.title ?: "") }
+    var intervalText by remember { mutableStateOf((existingTask?.intervalDays ?: 90).toString()) }
+    var selectedDueDate by remember {
+        mutableStateOf(
+            existingTask?.let { runCatching { LocalDate.parse(it.nextDueIso) }.getOrNull() }
+                ?: LocalDate.now().plusDays(90)
+        )
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var repeatFromCompletion by remember { mutableStateOf(existingTask?.repeatFromCompletion ?: true) }
+    var notifyEnabled by remember { mutableStateOf(existingTask?.notifyEnabled ?: true) }
+    var notifyDaysText by remember { mutableStateOf((existingTask?.notifyDaysBefore ?: 1).toString()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Reminder") },
+        title = { Text(if (existingTask == null) "New Reminder" else "Edit Reminder") },
         text = {
             if (assets.isEmpty()) {
-                Text("Please add a Thing (like a Car or Furnace) in the 'Things' tab first!")
+                Text("Please add a Profile in the 'Profiles' tab first!")
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("For:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("For Profile:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1201,24 +1463,30 @@ fun AddTaskDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = intervalText,
-                            onValueChange = { intervalText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Repeat (days)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+                    // Calendar Date Picker Button for First Due / Next Due
+                    Column {
+                        Text(
+                            text = if (existingTask == null) "First Due Date:" else "Next Due Date:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                        OutlinedTextField(
-                            value = dueInText,
-                            onValueChange = { dueInText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("First due (days)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = { showDatePicker = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("📅  ${DateHelper.formatDisplay(selectedDueDate.toString())}")
+                        }
                     }
+
+                    OutlinedTextField(
+                        value = intervalText,
+                        onValueChange = { intervalText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Repeat every (days)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1226,10 +1494,7 @@ fun AddTaskDialog(
                     ) {
                         listOf(30 to "1 mo", 90 to "3 mo", 180 to "6 mo", 365 to "1 yr").forEach { (d, lbl) ->
                             OutlinedButton(
-                                onClick = {
-                                    intervalText = d.toString()
-                                    dueInText = d.toString()
-                                },
+                                onClick = { intervalText = d.toString() },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 modifier = Modifier.height(30.dp)
                             ) {
@@ -1245,6 +1510,45 @@ fun AddTaskDialog(
                         )
                         Text("Restart timer from day completed", fontSize = 12.sp)
                     }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Push Notification Alert", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Switch(
+                            checked = notifyEnabled,
+                            onCheckedChange = { notifyEnabled = it }
+                        )
+                    }
+
+                    if (notifyEnabled) {
+                        OutlinedTextField(
+                            value = notifyDaysText,
+                            onValueChange = { notifyDaysText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Alert me X days before due date") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0 to "Day of", 1 to "1d before", 3 to "3d before", 7 to "1 wk before").forEach { (d, lbl) ->
+                                OutlinedButton(
+                                    onClick = { notifyDaysText = d.toString() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(lbl, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -1254,33 +1558,69 @@ fun AddTaskDialog(
                     enabled = title.isNotBlank() && selectedAssetId.isNotBlank(),
                     onClick = {
                         val interval = intervalText.toIntOrNull()?.coerceAtLeast(1) ?: 30
-                        val dueIn = dueInText.toIntOrNull() ?: interval
-                        onAdd(selectedAssetId, title.trim(), interval, repeatFromCompletion, dueIn)
+                        val leadDays = notifyDaysText.toIntOrNull()?.coerceAtLeast(0) ?: 1
+                        onSave(
+                            selectedAssetId,
+                            title.trim(),
+                            interval,
+                            repeatFromCompletion,
+                            selectedDueDate.toString(),
+                            notifyEnabled,
+                            leadDays
+                        )
                     }
-                ) { Text("Add") }
+                ) { Text("Save") }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+
+    if (showDatePicker) {
+        val initialMillis = selectedDueDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { millis ->
+                        selectedDueDate = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate()
+                    }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
 }
 
 @Composable
-fun AddAssetDialog(
+fun AddProfileDialog(
     categories: List<Category>,
     onDismiss: () -> Unit,
-    onAdd: (categoryId: String, name: String, notes: String) -> Unit
+    onAdd: (categoryId: String, name: String, notes: String, specLabel: String, specValue: String) -> Unit
 ) {
     var selectedCatId by remember { mutableStateOf(categories.firstOrNull()?.id.orEmpty()) }
     var name by remember { mutableStateOf("") }
+    var specLabel by remember { mutableStateOf("") }
+    var specValue by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Thing / Profile") },
+        title = { Text("New Profile") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("Category:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1299,10 +1639,27 @@ fun AddAssetDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Name (e.g. Basement Dehumidifier)") },
+                    label = { Text("Profile Name (e.g. Shoes, 2020 Car)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text("Optional First Spec (no date required):", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = specLabel,
+                        onValueChange = { specLabel = it },
+                        label = { Text("Label (Size)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = specValue,
+                        onValueChange = { specValue = it },
+                        label = { Text("Value (10.5)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -1314,7 +1671,7 @@ fun AddAssetDialog(
         confirmButton = {
             Button(
                 enabled = name.isNotBlank() && selectedCatId.isNotBlank(),
-                onClick = { onAdd(selectedCatId, name.trim(), notes.trim()) }
+                onClick = { onAdd(selectedCatId, name.trim(), notes.trim(), specLabel, specValue) }
             ) { Text("Create") }
         },
         dismissButton = {
@@ -1353,7 +1710,7 @@ fun AddCategoryDialog(
                                 .background(Color(hex))
                                 .border(
                                     width = if (selectedColor == hex) 3.dp else 0.dp,
-                                    color = if (selectedColor == hex) Color.Black else Color.Transparent,
+                                    color = if (selectedColor == hex) MaterialTheme.colorScheme.onSurface else Color.Transparent,
                                     shape = CircleShape
                                 )
                                 .clickable { selectedColor = hex }
@@ -1367,6 +1724,80 @@ fun AddCategoryDialog(
                 enabled = name.isNotBlank(),
                 onClick = { onAdd(name.trim(), selectedColor) }
             ) { Text("Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun NotificationSettingsDialog(
+    hour: Int,
+    minute: Int,
+    hasPermission: Boolean,
+    onRequestPermission: () -> Unit,
+    onSendTest: () -> Unit,
+    onSaveTime: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedHour by remember { mutableIntStateOf(hour) }
+    var selectedMinute by remember { mutableIntStateOf(minute) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Notification Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!hasPermission) {
+                    Text(
+                        "Notification permission is currently off. Tap below to allow alerts on your phone.",
+                        fontSize = 13.sp,
+                        color = Color(0xFFEF4444)
+                    )
+                    Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
+                        Text("Allow Notifications")
+                    }
+                } else {
+                    Text(
+                        "Notifications are enabled on this phone.",
+                        fontSize = 13.sp,
+                        color = Color(0xFF16A34A)
+                    )
+                }
+
+                Text("Daily alert check time:", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                val presets = listOf(
+                    (8 to 0) to "8:00 AM",
+                    (9 to 0) to "9:00 AM",
+                    (12 to 0) to "12:00 PM",
+                    (18 to 0) to "6:00 PM"
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { (timePair, label) ->
+                        val isSelected = selectedHour == timePair.first && selectedMinute == timePair.second
+                        CategoryFilterChip(
+                            name = label,
+                            color = MaterialTheme.colorScheme.primary,
+                            selected = isSelected,
+                            onClick = {
+                                selectedHour = timePair.first
+                                selectedMinute = timePair.second
+                            }
+                        )
+                    }
+                }
+
+                OutlinedButton(onClick = onSendTest, modifier = Modifier.fillMaxWidth()) {
+                    Text("Send Test Notification Now")
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSaveTime(selectedHour, selectedMinute) }) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -1390,14 +1821,14 @@ fun AddSpecDialog(
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it },
-                    label = { Text("Label (e.g. Oil Type, Filter Size)") },
+                    label = { Text("Label (e.g. Oil Type, Shoe Size)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    label = { Text("Value (e.g. 0W-20, 16x25x1)") },
+                    label = { Text("Value (e.g. 0W-20, 10.5)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
