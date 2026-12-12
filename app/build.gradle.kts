@@ -16,7 +16,32 @@ android {
         versionName = "1.0"
     }
 
+    val keystorePath = System.getenv("UPKEEP_KEYSTORE_PATH")
+    val keystorePass = System.getenv("UPKEEP_KEYSTORE_PASS")
+    val keyAliasName = System.getenv("UPKEEP_KEY_ALIAS")
+    val keyPass = System.getenv("UPKEEP_KEY_PASS")
+    val hasCustomSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePass.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyPass.isNullOrBlank()
+
+    signingConfigs {
+        if (hasCustomSigning) {
+            create("upkeep") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePass
+                keyAlias = keyAliasName
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("upkeep")
+            }
+        }
         release {
             isMinifyEnabled = false
         }
