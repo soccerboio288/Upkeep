@@ -53,7 +53,7 @@ data class AppData(
     val categories: List<Category>,
     val assets: List<AssetProfile>,
     val tasks: List<MaintenanceTask>,
-    val themeMode: String = "system", // "system", "light", "dark"
+    val themeMode: String = "system",
     val notifyHour: Int = 9,
     val notifyMinute: Int = 0
 )
@@ -100,6 +100,23 @@ object MaintenanceStorage {
     fun save(context: Context, data: AppData) {
         val file = File(context.filesDir, FILE_NAME)
         file.writeText(toJson(data).toString(2))
+    }
+
+    fun exportJsonString(data: AppData): String {
+        return toJson(data).toString(2)
+    }
+
+    fun importJsonString(text: String): AppData? {
+        return try {
+            val root = JSONObject(text)
+            if (!root.has("categories") || !root.has("assets") || !root.has("tasks")) {
+                null
+            } else {
+                parseJson(text)
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun toJson(data: AppData): JSONObject {
