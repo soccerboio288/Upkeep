@@ -43,13 +43,19 @@ data class MaintenanceTask(
     val repeatFromCompletion: Boolean = true,
     val lastCompletedIso: String? = null,
     val nextDueIso: String,
+    val notifyEnabled: Boolean = true,
+    val notifyDaysBefore: Int = 1,
+    val lastNotifiedIso: String? = null,
     val history: List<CompletionLog> = emptyList()
 )
 
 data class AppData(
     val categories: List<Category>,
     val assets: List<AssetProfile>,
-    val tasks: List<MaintenanceTask>
+    val tasks: List<MaintenanceTask>,
+    val themeMode: String = "system", // "system", "light", "dark"
+    val notifyHour: Int = 9,
+    val notifyMinute: Int = 0
 )
 
 object DateHelper {
@@ -98,6 +104,9 @@ object MaintenanceStorage {
 
     private fun toJson(data: AppData): JSONObject {
         val root = JSONObject()
+        root.put("themeMode", data.themeMode)
+        root.put("notifyHour", data.notifyHour)
+        root.put("notifyMinute", data.notifyMinute)
 
         val catArray = JSONArray()
         data.categories.forEach { c ->
@@ -147,6 +156,9 @@ object MaintenanceStorage {
                 put("repeatFromCompletion", t.repeatFromCompletion)
                 put("lastCompletedIso", t.lastCompletedIso ?: "")
                 put("nextDueIso", t.nextDueIso)
+                put("notifyEnabled", t.notifyEnabled)
+                put("notifyDaysBefore", t.notifyDaysBefore)
+                put("lastNotifiedIso", t.lastNotifiedIso ?: "")
                 put("history", logArray)
             })
         }
@@ -157,6 +169,9 @@ object MaintenanceStorage {
 
     private fun parseJson(text: String): AppData {
         val root = JSONObject(text)
+        val themeMode = root.optString("themeMode", "system")
+        val notifyHour = root.optInt("notifyHour", 9)
+        val notifyMinute = root.optInt("notifyMinute", 0)
 
         val categories = mutableListOf<Category>()
         val catArray = root.optJSONArray("categories") ?: JSONArray()
@@ -223,12 +238,15 @@ object MaintenanceStorage {
                     repeatFromCompletion = o.optBoolean("repeatFromCompletion", true),
                     lastCompletedIso = o.optString("lastCompletedIso", "").ifBlank { null },
                     nextDueIso = o.getString("nextDueIso"),
+                    notifyEnabled = o.optBoolean("notifyEnabled", true),
+                    notifyDaysBefore = o.optInt("notifyDaysBefore", 1),
+                    lastNotifiedIso = o.optString("lastNotifiedIso", "").ifBlank { null },
                     history = logs
                 )
             )
         }
 
-        return AppData(categories, assets, tasks)
+        return AppData(categories, assets, tasks, themeMode, notifyHour, notifyMinute)
     }
 
     private fun createSampleData(): AppData {
@@ -236,7 +254,7 @@ object MaintenanceStorage {
 
         val catAuto = Category(name = "Auto", colorHex = 0xFF2563EBL)
         val catHome = Category(name = "Home", colorHex = 0xFF16A34AL)
-        val catYard = Category(name = "Yard", colorHex = 0xFFD97706L)
+        val catPersonal = Category(name = "Personal", colorHex = 0xFF7C3AEDL)
 
         val car = AssetProfile(
             categoryId = catAuto.id,
@@ -259,13 +277,13 @@ object MaintenanceStorage {
             )
         )
 
-        val mower = AssetProfile(
-            categoryId = catYard.id,
-            name = "Lawn Mower",
-            notes = "Use fuel stabilizer before winter storage.",
+        val sizes = AssetProfile(
+            categoryId = catPersonal.id,
+            name = "My Clothing & Shoe Sizes",
+            notes = "Reference profile — no reminders needed.",
             specs = listOf(
-                AssetSpec(label = "Oil Type", value = "SAE 30 / 10W-30"),
-                AssetSpec(label = "Spark Plug", value = "Champion RJ19LM")
+                AssetSpec(label = "Running Shoes", value = "10.5 Wide"),
+                AssetSpec(label = "Shirt Size", value = "Large")
             )
         )
 
@@ -281,6 +299,8 @@ object MaintenanceStorage {
                 repeatFromCompletion = true,
                 lastCompletedIso = t1Last.toString(),
                 nextDueIso = t1Last.plusDays(180).toString(),
+                notifyEnabled = true,
+                notifyDaysBefore = 7,
                 history = listOf(
                     CompletionLog(dateIso = t1Last.toString(), note = "51,400 miles - Mobil 1")
                 )
@@ -292,6 +312,8 @@ object MaintenanceStorage {
                 repeatFromCompletion = true,
                 lastCompletedIso = t2Last.toString(),
                 nextDueIso = t2Last.plusDays(90).toString(),
+                notifyEnabled = true,
+                notifyDaysBefore = 3,
                 history = listOf(
                     CompletionLog(dateIso = t2Last.toString(), note = "Installed Filtrete 16x25x1")
                 )
@@ -303,24 +325,17 @@ object MaintenanceStorage {
                 repeatFromCompletion = true,
                 lastCompletedIso = t3Last.toString(),
                 nextDueIso = today.plusDays(12).toString(),
+                notifyEnabled = true,
+                notifyDaysBefore = 1,
                 history = listOf(
                     CompletionLog(dateIso = t3Last.toString(), note = "Done at Discount Tire")
                 )
-            ),
-            MaintenanceTask(
-                assetId = mower.id,
-                title = "Sharpen Blade & Change Oil",
-                intervalDays = 365,
-                repeatFromCompletion = true,
-                lastCompletedIso = null,
-                nextDueIso = today.plusDays(25).toString(),
-                history = emptyList()
             )
         )
 
         return AppData(
-            categories = listOf(catAuto, catHome, catYard),
-            assets = listOf(car, furnace, mower),
+            categories = listOf(catAuto, catHome, catPersonal),
+            assets = listOf(car, furnace, sizes),
             tasks = tasks
         )
     }
