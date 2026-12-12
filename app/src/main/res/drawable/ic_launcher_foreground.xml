@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Notepad shadow -->
+    <path
+        android:fillColor="#40000000"
+        android:pathData="M35,28 H67 Q71,28 71,32 V78 Q71,82 67,82 H35 Q31,82 31,78 V32 Q31,28 35,28 Z" />
+
+    <!-- Notepad paper -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,26 H65 Q69,26 69,30 V76 Q69,80 65,80 H33 Q29,80 29,76 V30 Q29,26 33,26 Z" />
+
+    <!-- Notepad top header -->
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M33,26 H65 Q69,26 69,30 V35 H29 V30 Q29,26 33,26 Z" />
+
+    <!-- Spiral rings -->
+    <path android:fillColor="#E2E8F0" android:pathData="M37,23 H39 V29 H37 Z" />
+    <path android:fillColor="#E2E8F0" android:pathData="M48,23 H50 V29 H48 Z" />
+    <path android:fillColor="#E2E8F0" android:pathData="M59,23 H61 V29 H59 Z" />
+
+    <!-- Notepad lines -->
+    <path android:fillColor="#CBD5E1" android:pathData="M36,44 H61 V47 H36 Z" />
+    <path android:fillColor="#CBD5E1" android:pathData="M36,54 H58 V57 H36 Z" />
+    <path android:fillColor="#CBD5E1" android:pathData="M36,64 H51 V67 H36 Z" />
+
+    <!-- Pencil shadow -->
+    <path
+        android:fillColor="#330F172A"
+        android:pathData="M77,37 L83,43 L59,67 L49,71 L53,61 Z" />
+
+    <!-- Pencil eraser -->
+    <path
+        android:fillColor="#FB7185"
+        android:pathData="M76.2,36.2 L81.8,41.8 L77.8,45.8 L72.2,40.2 Z" />
+
+    <!-- Pencil metal ferrule -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M72.2,40.2 L77.8,45.8 L74.8,48.8 L69.2,43.2 Z" />
+
+    <!-- Pencil body -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M69.2,43.2 L74.8,48.8 L58.8,64.8 L53.2,59.2 Z" />
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M72.0,46.0 L74.8,48.8 L58.8,64.8 L56.0,62.0 Z" />
+
+    <!-- Pencil wood tip -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M53.2,59.2 L58.8,64.8 L49.0,69.0 Z" />
+
+    <!-- Pencil lead point -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M50.8,65.5 L52.5,67.2 L49.0,69.0 Z" />
+</vector>
