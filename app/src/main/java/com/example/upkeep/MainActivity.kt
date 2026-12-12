@@ -1193,12 +1193,13 @@ fun ProfilesScreen(
                                     )
                                 }
                                 if (taskCount > 0) {
-                                    Text(
-                                        text = "taskCountreminder{if (taskCount == 1) "" else "s"}",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+    val word = if (taskCount == 1) "reminder" else "reminders"
+    Text(
+        text = "$taskCount $word",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
                             }
                             Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
