@@ -97,12 +97,12 @@ object ReminderScheduler {
                     if (shouldNotify) {
                         val assetName = assetMap[task.assetId]?.name ?: "Profile"
                         val title = when {
-                            daysLeft < 0 -> "Overdue: ${task.title}"
-                            daysLeft == 0 -> "Due Today: ${task.title}"
-                            daysLeft == 1 -> "Due Tomorrow: ${task.title}"
-                            else -> "Upcoming in $daysLeft days: ${task.title}"
+                            daysLeft < 0 -> "Overdue: " + task.title
+                            daysLeft == 0 -> "Due Today: " + task.title
+                            daysLeft == 1 -> "Due Tomorrow: " + task.title
+                            else -> "Upcoming in " + daysLeft + " days: " + task.title
                         }
-                        val body = "$assetName • Scheduled for ${DateHelper.formatDisplay(task.nextDueIso)}"
+                        val body = assetName + " • Scheduled for " + DateHelper.formatDisplay(task.nextDueIso)
                         showNotification(context, task.id.hashCode(), title, body)
                         updated = true
                         task.copy(lastNotifiedIso = todayIso)
