@@ -173,16 +173,14 @@ fun UpkeepApp(
         }
     }
 
-    var currentTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Profiles
+    var currentTab by remember { mutableIntStateOf(0) }
     var selectedAssetId by remember { mutableStateOf<String?>(null) }
 
-    // Schedule states
     var isCalendarView by remember { mutableStateOf(true) }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
 
-    // Dialog states
     var taskToComplete by remember { mutableStateOf<MaintenanceTask?>(null) }
     var showTaskDialog by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<MaintenanceTask?>(null) }
@@ -413,8 +411,6 @@ fun UpkeepApp(
         }
     }
 
-    // --- DIALOGS ---
-
     taskToComplete?.let { task ->
         CompleteTaskDialog(
             task = task,
@@ -568,7 +564,7 @@ fun UpkeepApp(
                 showSettingsDialog = false
             },
             onExportBackup = {
-                exportLauncher.launch("upkeep-backup-${LocalDate.now()}.json")
+                exportLauncher.launch("upkeep-backup-" + LocalDate.now() + ".json")
             },
             onImportBackup = {
                 importLauncher.launch(arrayOf("*/*"))
@@ -716,7 +712,7 @@ fun ScheduleScreen(
 
             item {
                 Text(
-                    text = "Due on ${DateHelper.formatDisplay(selectedIso)}",
+                    text = "Due on " + DateHelper.formatDisplay(selectedIso),
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -763,7 +759,7 @@ fun ScheduleScreen(
 
             if (overdue.isNotEmpty()) {
                 item { SectionHeader("Overdue", Color(0xFFEF4444)) }
-                items(overdue, key = { "od_${it.id}" }) { task ->
+                items(overdue, key = { "od_" + it.id }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
                         task = task,
@@ -777,7 +773,7 @@ fun ScheduleScreen(
 
             if (dueSoon.isNotEmpty()) {
                 item { SectionHeader("Due in Next 14 Days", Color(0xFFF59E0B)) }
-                items(dueSoon, key = { "soon_${it.id}" }) { task ->
+                items(dueSoon, key = { "soon_" + it.id }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
                         task = task,
@@ -791,7 +787,7 @@ fun ScheduleScreen(
 
             if (upcoming.isNotEmpty()) {
                 item { SectionHeader("Upcoming Later", MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(upcoming, key = { "up_${it.id}" }) { task ->
+                items(upcoming, key = { "up_" + it.id }) { task ->
                     val asset = assetMap[task.assetId]
                     TaskCard(
                         task = task,
@@ -1001,10 +997,10 @@ fun TaskCard(
 ) {
     val days = DateHelper.daysUntil(task.nextDueIso)
     val statusText = when {
-        days < 0 -> "Overdue by ${-days}d"
+        days < 0 -> "Overdue by " + (-days) + "d"
         days == 0 -> "Due today"
         days == 1 -> "Due tomorrow"
-        else -> "Due in daysd({DateHelper.formatDisplay(task.nextDueIso)})"
+        else -> "Due in " + days + "d (" + DateHelper.formatDisplay(task.nextDueIso) + ")"
     }
     val statusColor = when {
         days < 0 -> Color(0xFFEF4444)
@@ -1036,7 +1032,7 @@ fun TaskCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "${asset?.name ?: "Profile"} • ${category?.name ?: "General"}",
+                        text = (asset?.name ?: "Profile") + " • " + (category?.name ?: "General"),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
@@ -1046,7 +1042,8 @@ fun TaskCard(
                 }
                 if (task.notifyEnabled) {
                     Text(
-                        text = if (task.notifyDaysBefore == 0) "🔔 Day of" else "🔔 ${task.notifyDaysBefore}d before",
+                        text = if (task.notifyDaysBefore == 0) "🔔 Day of"
+                        else "🔔 " + task.notifyDaysBefore + "d before",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1076,7 +1073,7 @@ fun TaskCard(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "${spec.label}: ${spec.value}",
+                                text = spec.label + ": " + spec.value,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
@@ -1096,7 +1093,7 @@ fun TaskCard(
             )
             Text(
                 text = if (task.lastCompletedIso != null)
-                    "Last done: ${DateHelper.formatDisplay(task.lastCompletedIso)}"
+                    "Last done: " + DateHelper.formatDisplay(task.lastCompletedIso)
                 else
                     "Last done: Never logged",
                 fontSize = 12.sp,
@@ -1138,7 +1135,7 @@ fun ProfilesScreen(
         data.categories.forEach { cat ->
             val catAssets = data.assets.filter { it.categoryId == cat.id }
             if (catAssets.isNotEmpty()) {
-                item(key = "cat_${cat.id}") {
+                item(key = "cat_" + cat.id) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
@@ -1185,7 +1182,7 @@ fun ProfilesScreen(
                                 )
                                 if (asset.specs.isNotEmpty()) {
                                     Text(
-                                        text = asset.specs.joinToString(" • ") { "${it.label}: ${it.value}" },
+                                        text = asset.specs.joinToString(" • ") { it.label + ": " + it.value },
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -1193,13 +1190,13 @@ fun ProfilesScreen(
                                     )
                                 }
                                 if (taskCount > 0) {
-    val word = if (taskCount == 1) "reminder" else "reminders"
-    Text(
-        text = "$taskCount $word",
-        fontSize = 12.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-}
+                                    val word = if (taskCount == 1) "reminder" else "reminders"
+                                    Text(
+                                        text = taskCount.toString() + " " + word,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1382,14 +1379,14 @@ fun AssetDetailScreen(
                         }
                     }
                     Text(
-                        text = "Every ${task.intervalDays} days • Next due: ${DateHelper.formatDisplay(task.nextDueIso)}",
+                        text = "Every " + task.intervalDays + " days • Next due: " + DateHelper.formatDisplay(task.nextDueIso),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = if (task.notifyEnabled) {
                             if (task.notifyDaysBefore == 0) "🔔 Alert on due date"
-                            else "🔔 Alert ${task.notifyDaysBefore} days before"
+                            else "🔔 Alert " + task.notifyDaysBefore + " days before"
                         } else {
                             "🔕 Notifications off"
                         },
@@ -1414,9 +1411,9 @@ fun AssetDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         task.history.take(5).forEach { log ->
-                            val noteSuffix = if (log.note.isNotBlank()) " — ${log.note}" else ""
+                            val noteSuffix = if (log.note.isNotBlank()) " — " + log.note else ""
                             Text(
-                                text = "• DateHelper.formatDisplay(log.dateIso)noteSuffix",
+                                text = "• " + DateHelper.formatDisplay(log.dateIso) + noteSuffix,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(top = 2.dp)
@@ -1442,7 +1439,7 @@ fun AssetDetailScreen(
     if (confirmDeleteAsset) {
         AlertDialog(
             onDismissRequest = { confirmDeleteAsset = false },
-            title = { Text("Delete ${asset.name}?") },
+            title = { Text("Delete " + asset.name + "?") },
             text = { Text("This will remove this profile, all its specs, and its reminders.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -1457,8 +1454,6 @@ fun AssetDetailScreen(
     }
 }
 
-// --- DIALOG COMPONENTS ---
-
 @Composable
 fun CompleteTaskDialog(
     task: MaintenanceTask,
@@ -1470,11 +1465,11 @@ fun CompleteTaskDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Complete: ${task.title}") },
+        title = { Text("Complete: " + task.title) },
         text = {
             Column {
                 Text(
-                    "Next due date will be ${DateHelper.formatDisplay(nextDate)}.",
+                    "Next due date will be " + DateHelper.formatDisplay(nextDate) + ".",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1574,7 +1569,7 @@ fun TaskEditorDialog(
                             onClick = { showDatePicker = true },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("📅  ${DateHelper.formatDisplay(selectedDueDate.toString())}")
+                            Text("📅  " + DateHelper.formatDisplay(selectedDueDate.toString()))
                         }
                     }
 
