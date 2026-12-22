@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Play Store Bundle
 
 on:
   workflow_dispatch:
@@ -32,15 +32,15 @@ jobs:
             echo "UPKEEP_KEYSTORE_PATH=${{ github.workspace }}/upkeep.jks" >> $GITHUB_ENV
           fi
 
-      - name: Build Debug APK
+      - name: Build Signed Release AAB
         env:
           UPKEEP_KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
           UPKEEP_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           UPKEEP_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug
+        run: gradle bundleRelease
 
-      - name: Upload APK
+      - name: Upload Play Store AAB
         uses: actions/upload-artifact@v7
         with:
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/bundle/release/app-release.aab
           archive: false
