@@ -8,12 +8,14 @@ android {
     namespace = "com.example.upkeep"
     compileSdk = 35
 
+    val autoVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
     defaultConfig {
         applicationId = "com.example.upkeep"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = autoVersionCode
+        versionName = "1.0.$autoVersionCode"
     }
 
     val keystorePath = System.getenv("UPKEEP_KEYSTORE_PATH")
@@ -44,6 +46,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            if (hasCustomSigning) {
+                signingConfig = signingConfigs.getByName("upkeep")
+            }
         }
     }
 
