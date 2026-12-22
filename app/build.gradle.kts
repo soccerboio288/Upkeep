@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.upkeep"
+    namespace = "com.andybinol.upkeep"
     compileSdk = 35
 
     val autoVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
