@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.example.upkeep"
-    compileSdk = 35
+    compileSdk = 36
 
     val autoVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 
     defaultConfig {
         applicationId = "com.andybinol.upkeep"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = autoVersionCode
         versionName = "1.0.$autoVersionCode"
     }
